@@ -29,7 +29,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from .agent import Backend, run_agent, solve_task
+from .agent import Backend, build_system_prompt, run_agent, solve_task
 from .benchmark import Task, train_test_split
 from .config import Config
 from .harness import Harness, TOOL_REGISTRY
@@ -52,6 +52,14 @@ def evaluate_harness(harness: Harness, backend: Backend, tasks: List[Task],
             failures.append({"task_id": task.id, "prompt": task.prompt,
                              "answer": res["answer"], "trace": res["trace"]})
     return ok / max(len(tasks), 1), failures
+
+
+def _fitness_key(harness: Harness, protocol_example: bool) -> tuple:
+    """Everything that determines a harness's behavior under a fixed brain:
+    the rendered system prompt plus each tool's name, enabled flag and
+    implementation (wrapped/merged/split tools get new callables)."""
+    return (build_system_prompt(harness, protocol_example),
+            tuple((t.name, t.enabled, t.implementation) for t in harness.tools))
 
 
 def seed_harness(rng: random.Random, useful_only: bool = True) -> Harness:
@@ -144,6 +152,11 @@ def evolve(cfg: Config, seed: int, arm: str,
     log_path = results_dir / cfg.log_csv
     ops_path = results_dir / "ops_log.csv"
 
+    # The brain is fixed and deterministic, so identical harnesses (elites,
+    # unmutated clones, the whole baseline arm) score identically on the
+    # fixed train split: evaluate each distinct harness once per run.
+    fitness_cache: Dict[tuple, Tuple[float, List[dict]]] = {}
+
     last_best: Optional[Harness] = None
     last_best_fit = 0.0
     with open(log_path, "w", newline="") as f, \
@@ -157,9 +170,15 @@ def evolve(cfg: Config, seed: int, arm: str,
             # Evaluate.
             fitness, failures = [], []
             for h in population:
-                fit, fails = evaluate_harness(
-                    h, backend, train, max_turns=cfg.max_turns,
-                    protocol_example=cfg.protocol_example)
+                key = _fitness_key(h, cfg.protocol_example)
+                cached = fitness_cache.get(key) if cfg.cache_fitness else None
+                if cached is None:
+                    cached = evaluate_harness(
+                        h, backend, train, max_turns=cfg.max_turns,
+                        protocol_example=cfg.protocol_example)
+                    if cfg.cache_fitness:
+                        fitness_cache[key] = cached
+                fit, fails = cached
                 fitness.append(fit)
                 failures.append(fails)
             best_idx = max(range(len(population)), key=lambda i: fitness[i])
