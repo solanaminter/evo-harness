@@ -30,6 +30,9 @@ class Config:
     max_turns: int = 6
     max_new_tokens: int = 160  # per model call (llm-local)
     protocol_example: bool = False  # worked CALL/FINAL example in system prompt
+    # Reuse train fitness for identical harnesses within a run. Assumes a
+    # deterministic brain (regex, greedy llm-local); disable for sampling.
+    cache_fitness: bool = True
 
     # Paths
     results_dir: Path = Path("results")
